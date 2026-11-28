@@ -18,9 +18,13 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 try:
-    import pystray
     from PIL import Image
-except ImportError:
+except Exception:
+    Image = None
+
+try:
+    import pystray
+except Exception:  # brak biblioteki albo brak obsługi zasobnika w systemie
     pystray = None
 
 try:
@@ -28,24 +32,56 @@ try:
 except ImportError:  # inny system niż Windows
     winreg = None
 
+WIN = sys.platform.startswith("win")
+LINUX = sys.platform.startswith("linux")
+
 if getattr(sys, "frozen", False):
-    KAT = os.path.dirname(sys.executable)  # folder, w którym leży .exe
+    KAT = os.path.dirname(sys.executable)  # folder, w którym leży program
     ZASOBY = sys._MEIPASS  # tu PyInstaller trzyma logo i ikonę
 else:
     KAT = os.path.dirname(os.path.abspath(__file__))
     ZASOBY = KAT
+
+
+def folder_pobrane():
+    """Folder Pobrane. Na Linuxie czyta ustawienia systemu (np. 'Pobrane')."""
+    dom = os.path.expanduser("~")
+    domyslny = os.path.join(dom, "Downloads")
+    if LINUX:
+        try:
+            plik = os.path.join(dom, ".config", "user-dirs.dirs")
+            with open(plik, encoding="utf-8") as f:
+                for linia in f:
+                    if linia.startswith("XDG_DOWNLOAD_DIR="):
+                        sc = linia.split("=", 1)[1].strip().strip('"')
+                        sc = sc.replace("$HOME", dom)
+                        if sc:
+                            return sc
+        except OSError:
+            pass
+    return domyslny
+
+
 DB = os.path.join(KAT, "baza.db")
 LOGO = os.path.join(ZASOBY, "logo.png")
 IKONA = os.path.join(ZASOBY, "kangur.ico")
 KWAR = os.path.join(KAT, "kwarantanna")
 INDEKS = os.path.join(KWAR, "indeks.txt")
 USTAWIENIA = os.path.join(KAT, "ustawienia.json")
-POBRANE = os.path.join(os.path.expanduser("~"), "Downloads")
+POBRANE = folder_pobrane()
 POMIN = (".crdownload", ".part", ".tmp", ".partial")
 
 KLUCZ_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NAZWA_AUTOSTART = "Kangooblocker"
+AUTOSTART_PLIK = os.path.join(os.path.expanduser("~"), ".config", "autostart",
+                              "kangooblocker.desktop")
+AUTOSTART_OBSLUGA = (winreg is not None) or LINUX
 PORT_INSTANCJI = 48653
+
+# czcionki: na Linuxie używamy tych, które są w większości systemów
+SANS = "Segoe UI" if WIN else "DejaVu Sans"
+SYM = "Segoe UI Symbol" if WIN else "DejaVu Sans"
+MONO = "Consolas" if WIN else "DejaVu Sans Mono"
 
 POMARANCZ = "#D9801F"
 CIEMNY_POM = "#C06F15"
@@ -187,9 +223,9 @@ TEKSTY = {
     "ust_monitor_start": ("Włącz monitor od razu po starcie programu",
                           "Start the monitor when the program starts",
                           "Включать монитор при запуске программы"),
-    "ust_autostart": ("Autostart: uruchamiaj z Windowsem (w zasobniku, z monitorem)",
-                      "Autostart: run with Windows (in the tray, with the monitor)",
-                      "Автозапуск: запускать вместе с Windows (в трее, с монитором)"),
+    "ust_autostart": ("Autostart: uruchamiaj z systemem (w zasobniku, z monitorem)",
+                      "Autostart: run at login (in the tray, with the monitor)",
+                      "Автозапуск: запускать при входе в систему (в трее, с монитором)"),
     "ust_wyjatki": ("Wyjątki", "Exceptions", "Исключения"),
     "ust_wyjatki_opis": (
         "Tych plików i folderów monitor oraz „Skanuj folder” nie sprawdzają. Przydatne przy fałszywych alarmach.",
@@ -260,6 +296,23 @@ def ustaw_jezyk(kod):
 def t(klucz, **kw):
     tekst = TEKSTY[klucz][INDEKS_JEZYKA[LANG]]
     return tekst.format(**kw) if kw else tekst
+
+
+# --- ikona okna (Windows: .ico, Linux: obraz PNG z pliku .ico) ---
+_IKONY = []
+
+
+def ustaw_ikone(okno):
+    try:
+        if WIN:
+            okno.iconbitmap(IKONA)
+        elif Image is not None:
+            from PIL import ImageTk
+            obraz = ImageTk.PhotoImage(Image.open(IKONA))
+            _IKONY.append(obraz)
+            okno.iconphoto(True, obraz)
+    except Exception:
+        pass
 
 
 # --- ustawienia ---
@@ -341,7 +394,12 @@ def czy_wyjatek(sciezka, wyjatki):
 def do_kwarantanny(sciezka):
     os.makedirs(KWAR, exist_ok=True)
     nowa = f"{int(time.time())}_{os.path.basename(sciezka)}.kang"
-    shutil.move(sciezka, os.path.join(KWAR, nowa))
+    cel = os.path.join(KWAR, nowa)
+    shutil.move(sciezka, cel)
+    try:
+        os.chmod(cel, 0o600)  # na Linuxie zdejmuje prawo do uruchamiania
+    except OSError:
+        pass
     with open(INDEKS, "a", encoding="utf-8") as f:
         f.write(f"{nowa}|{sciezka}\n")
 
@@ -370,34 +428,53 @@ def zapisz_indeks(wpisy):
             f.write(f"{nazwa}|{oryg}\n")
 
 
-# --- autostart ---
+# --- autostart (Windows: rejestr, Linux: plik .desktop) ---
 def polecenie_autostartu():
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}" --tray'
-    pythonw = sys.executable.replace("python.exe", "pythonw.exe")
-    return f'"{pythonw}" "{os.path.abspath(__file__)}" --tray'
+    if WIN:
+        pythonw = sys.executable.replace("python.exe", "pythonw.exe")
+        return f'"{pythonw}" "{os.path.abspath(__file__)}" --tray'
+    return f'"{sys.executable}" "{os.path.abspath(__file__)}" --tray'
 
 
 def autostart_wlaczony():
-    if winreg is None:
-        return False
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KLUCZ_RUN) as k:
-            winreg.QueryValueEx(k, NAZWA_AUTOSTART)
-        return True
-    except OSError:
-        return False
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KLUCZ_RUN) as k:
+                winreg.QueryValueEx(k, NAZWA_AUTOSTART)
+            return True
+        except OSError:
+            return False
+    if LINUX:
+        return os.path.exists(AUTOSTART_PLIK)
+    return False
 
 
 def ustaw_autostart(wlacz):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KLUCZ_RUN, 0,
-                        winreg.KEY_SET_VALUE) as k:
+    if winreg is not None:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KLUCZ_RUN, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            if wlacz:
+                winreg.SetValueEx(k, NAZWA_AUTOSTART, 0, winreg.REG_SZ,
+                                  polecenie_autostartu())
+            else:
+                try:
+                    winreg.DeleteValue(k, NAZWA_AUTOSTART)
+                except FileNotFoundError:
+                    pass
+    elif LINUX:
         if wlacz:
-            winreg.SetValueEx(k, NAZWA_AUTOSTART, 0, winreg.REG_SZ,
-                              polecenie_autostartu())
+            os.makedirs(os.path.dirname(AUTOSTART_PLIK), exist_ok=True)
+            with open(AUTOSTART_PLIK, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\n"
+                        "Type=Application\n"
+                        "Name=Kangooblocker\n"
+                        f"Exec={polecenie_autostartu()}\n"
+                        "X-GNOME-Autostart-enabled=true\n")
         else:
             try:
-                winreg.DeleteValue(k, NAZWA_AUTOSTART)
+                os.remove(AUTOSTART_PLIK)
             except FileNotFoundError:
                 pass
 
@@ -476,10 +553,7 @@ class App:
         self.rejestr = []
         self.historia = []
         self.root = tk.Tk()
-        try:
-            self.root.iconbitmap(IKONA)
-        except tk.TclError:
-            pass
+        ustaw_ikone(self.root)
         self.root.title("Kangooblocker - 1.0.0")
         self.root.geometry("1000x650")
         self.r(self.root, bg="tlo")
@@ -507,7 +581,7 @@ class App:
         k = self.kol
         self.wynik.tag_config("ok", foreground=k["ok"])
         self.wynik.tag_config("zagrozenie", foreground=k["zagrozenie"],
-                              font=("Consolas", 11, "bold"))
+                              font=(MONO, 11, "bold"))
         self.wynik.tag_config("info", foreground=k["info"])
 
     def zastosuj_motyw(self):
@@ -546,22 +620,26 @@ class App:
 
     # --- zasobnik systemowy ---
     def buduj_tray(self):
-        if pystray is None:
+        if pystray is None or Image is None:
             return
         try:
-            obraz = Image.open(IKONA)
-        except (OSError, ValueError):
-            obraz = Image.new("RGB", (64, 64), (217, 128, 31))
-        menu = pystray.Menu(
-            pystray.MenuItem(t("tray_pokaz"),
-                             lambda i, it: self.q.put(("cmd", "pokaz")), default=True),
-            pystray.MenuItem(t("tray_monitor"),
-                             lambda i, it: self.q.put(("cmd", "monitor")),
-                             checked=lambda it: self.obserwator is not None),
-            pystray.MenuItem(t("tray_zamknij"),
-                             lambda i, it: self.q.put(("cmd", "zamknij"))))
-        self.tray = pystray.Icon("Kangooblocker", obraz, "Kangooblocker", menu)
-        self.tray.run_detached()
+            try:
+                obraz = Image.open(IKONA)
+            except (OSError, ValueError):
+                obraz = Image.new("RGB", (64, 64), (217, 128, 31))
+            menu = pystray.Menu(
+                pystray.MenuItem(t("tray_pokaz"),
+                                 lambda i, it: self.q.put(("cmd", "pokaz")),
+                                 default=True),
+                pystray.MenuItem(t("tray_monitor"),
+                                 lambda i, it: self.q.put(("cmd", "monitor")),
+                                 checked=lambda it: self.obserwator is not None),
+                pystray.MenuItem(t("tray_zamknij"),
+                                 lambda i, it: self.q.put(("cmd", "zamknij"))))
+            self.tray = pystray.Icon("Kangooblocker", obraz, "Kangooblocker", menu)
+            self.tray.run_detached()
+        except Exception:
+            self.tray = None  # brak zasobnika: okno zamyka się normalnie
 
     def przebuduj_tray(self):
         if self.tray is None:
@@ -617,22 +695,22 @@ class App:
                 tk.Label(g, image=img, bg=POMARANCZ).pack(side="left", padx=15)
             except tk.TclError:
                 pass
-        tk.Label(g, text="KangooBlocker", font=("Segoe UI", 24),
+        tk.Label(g, text="KangooBlocker", font=(SANS, 24),
                  bg=POMARANCZ, fg="white").pack(side="left", padx=5)
         self.btn_motyw = tk.Button(
-            g, text="☀" if self.ust["ciemny"] else "☾", font=("Segoe UI Symbol", 20),
+            g, text="☀" if self.ust["ciemny"] else "☾", font=(SYM, 20),
             bg=POMARANCZ, fg="white", activebackground=CIEMNY_POM,
             activeforeground="white", bd=0, command=self.przelacz_motyw)
         self.btn_motyw.pack(side="right", padx=8)
-        tk.Button(g, text="⚙", font=("Segoe UI Symbol", 20), bg=POMARANCZ,
+        tk.Button(g, text="⚙", font=(SYM, 20), bg=POMARANCZ,
                   fg="white", activebackground=CIEMNY_POM, activeforeground="white",
                   bd=0, command=self.okno_ustawien).pack(side="right", padx=8)
         self.info = tk.StringVar()
-        tk.Label(g, textvariable=self.info, font=("Segoe UI", 12),
+        tk.Label(g, textvariable=self.info, font=(SANS, 12),
                  bg=POMARANCZ, fg="white", justify="right").pack(side="right", padx=20)
 
     def przycisk(self, rodzic, tekst, cmd):
-        b = tk.Button(rodzic, text=tekst, command=cmd, font=("Segoe UI", 13),
+        b = tk.Button(rodzic, text=tekst, command=cmd, font=(SANS, 13),
                       bg=POMARANCZ, fg="white", activebackground=CIEMNY_POM,
                       activeforeground="white", bd=0, padx=20, pady=12)
         b.pack(side="left", padx=(0, 12))
@@ -652,14 +730,14 @@ class App:
         rzad2.pack(fill="x", pady=(10, 0))
         self.przycisk(rzad2, t("btn_kwar"), self.okno_kwarantanny)
         self.status = tk.StringVar(value=t("gotowy"))
-        self.r(tk.Label(s, textvariable=self.status, font=("Segoe UI", 11)),
+        self.r(tk.Label(s, textvariable=self.status, font=(SANS, 11)),
                bg="tlo", fg="tekst2").pack(anchor="w", pady=(15, 5))
         ramka = self.r(tk.Frame(s), bg="tlo")
         ramka.pack(fill="both", expand=True)
         pasek = tk.Scrollbar(ramka)
         pasek.pack(side="right", fill="y")
         self.wynik = self.r(
-            tk.Text(ramka, state="disabled", font=("Consolas", 11), bd=0, wrap="word",
+            tk.Text(ramka, state="disabled", font=(MONO, 11), bd=0, wrap="word",
                     yscrollcommand=pasek.set),
             bg="pole", fg="pole_tekst", insertbackground="pole_tekst")
         self.wynik.pack(side="left", fill="both", expand=True)
@@ -735,23 +813,20 @@ class App:
         okno.geometry("680x270")
         okno.attributes("-topmost", True)
         okno.resizable(False, False)
-        try:
-            okno.iconbitmap(IKONA)
-        except tk.TclError:
-            pass
+        ustaw_ikone(okno)
         okno.deiconify()
         okno.lift()
         okno.focus_force()
 
-        tk.Label(okno, text=t("alarm_naglowek"), font=("Segoe UI", 16, "bold"),
+        tk.Label(okno, text=t("alarm_naglowek"), font=(SANS, 16, "bold"),
                  bg=k["tlo"], fg=k["zagrozenie"]).pack(pady=(20, 8))
-        tk.Label(okno, text=os.path.basename(sciezka), font=("Segoe UI", 12, "bold"),
+        tk.Label(okno, text=os.path.basename(sciezka), font=(SANS, 12, "bold"),
                  bg=k["tlo"], fg=k["tekst"]).pack()
-        tk.Label(okno, text=t("alarm_zrodlo", zr=zrodlo), font=("Segoe UI", 10),
+        tk.Label(okno, text=t("alarm_zrodlo", zr=zrodlo), font=(SANS, 10),
                  bg=k["tlo"], fg=k["tekst2"]).pack()
-        tk.Label(okno, text=sciezka, font=("Segoe UI", 9), bg=k["tlo"],
+        tk.Label(okno, text=sciezka, font=(SANS, 9), bg=k["tlo"],
                  fg=k["tekst2"], wraplength=640).pack(pady=(4, 0))
-        tk.Label(okno, text=t("alarm_nieotwieraj"), font=("Segoe UI", 10),
+        tk.Label(okno, text=t("alarm_nieotwieraj"), font=(SANS, 10),
                  bg=k["tlo"], fg=k["tekst"]).pack(pady=(8, 12))
 
         rzad = tk.Frame(okno, bg=k["tlo"])
@@ -783,7 +858,7 @@ class App:
 
         def przycisk(tekst, cmd, kolor, ciemny, pogrubiony=False):
             tk.Button(rzad, text=tekst, command=cmd,
-                      font=("Segoe UI", 12, "bold" if pogrubiony else "normal"),
+                      font=(SANS, 12, "bold" if pogrubiony else "normal"),
                       bg=kolor, fg="white", activebackground=ciemny,
                       activeforeground="white", bd=0, padx=20,
                       pady=10).pack(side="left", padx=6)
@@ -800,22 +875,19 @@ class App:
         okno.title(t("kw_tytul"))
         okno.configure(bg=k["tlo"])
         okno.geometry("800x420")
-        try:
-            okno.iconbitmap(IKONA)
-        except tk.TclError:
-            pass
+        ustaw_ikone(okno)
         okno.lift()
 
-        tk.Label(okno, text=t("kw_naglowek"), font=("Segoe UI", 15, "bold"),
+        tk.Label(okno, text=t("kw_naglowek"), font=(SANS, 15, "bold"),
                  bg=k["tlo"], fg=k["tekst"]).pack(anchor="w", padx=20, pady=(15, 5))
         tk.Label(okno, text=t("kw_podpowiedz"),
-                 font=("Segoe UI", 10), bg=k["tlo"], fg=k["tekst2"]).pack(anchor="w", padx=20)
+                 font=(SANS, 10), bg=k["tlo"], fg=k["tekst2"]).pack(anchor="w", padx=20)
 
         ramka = tk.Frame(okno, bg=k["tlo"])
         ramka.pack(fill="both", expand=True, padx=20, pady=10)
         pasek = tk.Scrollbar(ramka)
         pasek.pack(side="right", fill="y")
-        lista = tk.Listbox(ramka, font=("Segoe UI", 11), bd=0, activestyle="none",
+        lista = tk.Listbox(ramka, font=(SANS, 11), bd=0, activestyle="none",
                            bg=k["pole"], fg=k["pole_tekst"],
                            selectbackground=POMARANCZ, selectforeground="white",
                            yscrollcommand=pasek.set)
@@ -894,7 +966,7 @@ class App:
         rzad.pack(pady=(0, 15))
 
         def przycisk(tekst, cmd, kolor, ciemny):
-            tk.Button(rzad, text=tekst, command=cmd, font=("Segoe UI", 11),
+            tk.Button(rzad, text=tekst, command=cmd, font=(SANS, 11),
                       bg=kolor, fg="white", activebackground=ciemny,
                       activeforeground="white", bd=0, padx=18,
                       pady=8).pack(side="left", padx=6)
@@ -916,10 +988,7 @@ class App:
         okno.title(t("ust_tytul"))
         okno.configure(bg=k["tlo"])
         okno.geometry("760x740")
-        try:
-            okno.iconbitmap(IKONA)
-        except tk.TclError:
-            pass
+        ustaw_ikone(okno)
         okno.lift()
 
         foldery = list(self.ust["foldery"])
@@ -930,17 +999,17 @@ class App:
         autostart = tk.BooleanVar(value=autostart_wlaczony())
 
         def naglowek(tekst, opis=None):
-            tk.Label(okno, text=tekst, font=("Segoe UI", 12, "bold"), bg=k["tlo"],
+            tk.Label(okno, text=tekst, font=(SANS, 12, "bold"), bg=k["tlo"],
                      fg=k["tekst"]).pack(anchor="w", padx=20, pady=(12, 0))
             if opis:
-                tk.Label(okno, text=opis, font=("Segoe UI", 9), bg=k["tlo"],
+                tk.Label(okno, text=opis, font=(SANS, 9), bg=k["tlo"],
                          fg=k["tekst2"], wraplength=700, justify="left").pack(
                     anchor="w", padx=20)
 
         def lista_z_przyciskami(przyciski):
             ramka = tk.Frame(okno, bg=k["tlo"])
             ramka.pack(fill="x", padx=20, pady=(4, 0))
-            lb = tk.Listbox(ramka, height=3, font=("Segoe UI", 10), bd=0,
+            lb = tk.Listbox(ramka, height=3, font=(SANS, 10), bd=0,
                             activestyle="none", bg=k["pole"], fg=k["pole_tekst"],
                             selectbackground=POMARANCZ, selectforeground="white",
                             exportselection=False)
@@ -948,7 +1017,7 @@ class App:
             kolumna = tk.Frame(ramka, bg=k["tlo"])
             kolumna.pack(side="left", padx=(10, 0))
             for tekst, cmd in przyciski:
-                tk.Button(kolumna, text=tekst, command=cmd, font=("Segoe UI", 9),
+                tk.Button(kolumna, text=tekst, command=cmd, font=(SANS, 9),
                           bg=POMARANCZ, fg="white", activebackground=CIEMNY_POM,
                           activeforeground="white", bd=0, padx=10, pady=4).pack(
                     fill="x", pady=2)
@@ -961,7 +1030,7 @@ class App:
 
         def opcja(tekst, zmienna, wartosc, rodzic=None, **pack):
             tk.Radiobutton(rodzic or okno, text=tekst,
-                           variable=zmienna, value=wartosc, font=("Segoe UI", 10),
+                           variable=zmienna, value=wartosc, font=(SANS, 10),
                            bg=k["tlo"], fg=k["tekst"], activebackground=k["tlo"],
                            activeforeground=k["tekst"], selectcolor=k["pole"]).pack(**pack)
 
@@ -1002,16 +1071,16 @@ class App:
         # start programu
         naglowek(t("ust_uruchamianie"))
         tk.Checkbutton(okno, text=t("ust_monitor_start"),
-                       variable=monitor_start, font=("Segoe UI", 10), bg=k["tlo"],
+                       variable=monitor_start, font=(SANS, 10), bg=k["tlo"],
                        fg=k["tekst"], activebackground=k["tlo"],
                        activeforeground=k["tekst"], selectcolor=k["pole"]).pack(
             anchor="w", padx=30)
         cb_auto = tk.Checkbutton(
             okno, text=t("ust_autostart"),
-            variable=autostart, font=("Segoe UI", 10), bg=k["tlo"], fg=k["tekst"],
+            variable=autostart, font=(SANS, 10), bg=k["tlo"], fg=k["tekst"],
             activebackground=k["tlo"], activeforeground=k["tekst"], selectcolor=k["pole"])
         cb_auto.pack(anchor="w", padx=30)
-        if winreg is None:
+        if not AUTOSTART_OBSLUGA:
             cb_auto.config(state="disabled")
 
         # wyjątki
@@ -1058,7 +1127,7 @@ class App:
             ustaw_jezyk(self.ust["jezyk"])
             if not zapisz_ustawienia(self.ust):
                 self.pisz(t("log_ust_blad"), "zagrozenie")
-            if winreg is not None and autostart.get() != autostart_wlaczony():
+            if AUTOSTART_OBSLUGA and autostart.get() != autostart_wlaczony():
                 try:
                     ustaw_autostart(autostart.get())
                     self.pisz(t("log_autostart_on") if autostart.get()
@@ -1074,10 +1143,10 @@ class App:
 
         rzad = tk.Frame(okno, bg=k["tlo"])
         rzad.pack(pady=16)
-        tk.Button(rzad, text=t("btn_zapisz"), command=zapisz, font=("Segoe UI", 11, "bold"),
+        tk.Button(rzad, text=t("btn_zapisz"), command=zapisz, font=(SANS, 11, "bold"),
                   bg=POMARANCZ, fg="white", activebackground=CIEMNY_POM,
                   activeforeground="white", bd=0, padx=26, pady=8).pack(side="left", padx=6)
-        tk.Button(rzad, text=t("btn_anuluj"), command=okno.destroy, font=("Segoe UI", 11),
+        tk.Button(rzad, text=t("btn_anuluj"), command=okno.destroy, font=(SANS, 11),
                   bg="#9E9E9E", fg="white", activebackground="#7E7E7E",
                   activeforeground="white", bd=0, padx=26, pady=8).pack(side="left", padx=6)
 
@@ -1107,7 +1176,10 @@ class App:
             self.pisz(t("log_monitor_off"), "info")
         self.odswiez_info()
         if self.tray is not None:
-            self.tray.update_menu()
+            try:
+                self.tray.update_menu()
+            except Exception:
+                pass
 
     def restartuj_monitor(self):
         self.zatrzymaj_monitor()
@@ -1115,7 +1187,10 @@ class App:
         self.uruchom_monitor()
         self.odswiez_info()
         if self.tray is not None:
-            self.tray.update_menu()
+            try:
+                self.tray.update_menu()
+            except Exception:
+                pass
 
     def zatrzymaj_monitor(self):
         if self.obserwator is not None:
