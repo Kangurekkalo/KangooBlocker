@@ -60,6 +60,9 @@ h1 { margin: 0 0 1rem; color: #fff; font-size: clamp(2.2rem, 5.5vw, 3.7rem); lin
 }
 .btn:hover { transform: translate(2px, 2px); box-shadow: 3px 3px 0 var(--ink); }
 .btn:active { transform: translate(5px, 5px); box-shadow: 0 0 0 var(--ink); }
+.btn.alt { background: #fff; }
+.code { background: #2A2118; color: #FBEFDD; border-radius: 16px; padding: 1rem 1.2rem; overflow-x: auto; font-size: .92rem; line-height: 1.5; margin: 1rem 0 0; max-width: 46rem; }
+.code code { font-family: "DejaVu Sans Mono", Consolas, monospace; }
 .actions a.plain { color: #fff; font-weight: 500; }
 .ver { margin: 1.1rem 0 0; color: #fff; font-size: .95rem; opacity: .95; }
 
@@ -127,6 +130,7 @@ footer p { margin: 0 0 .3rem; }
       <p class="lead" data-k="lead">A small, free file scanner that checks new files against more than a million known malware samples. Open source, and nothing leaves your computer.</p>
       <div class="actions">
         <a class="btn" href="https://github.com/alantomasiak-dev/KangooBlocker/releases/latest" data-k="dl">Grab it for Windows</a>
+        <a class="btn alt" href="#linux" data-k="dl_linux">Linux (experimental)</a>
         <a class="plain" href="https://github.com/alantomasiak-dev/KangooBlocker" data-k="gh">Peek at the code</a>
       </div>
       <p class="ver" data-k="ver">Version 1.0.0, made for Windows 10 and 11</p>
@@ -162,6 +166,18 @@ footer p { margin: 0 0 .3rem; }
       <li><strong data-k="s3_t">Import it</strong><span data-k="s3_p">In Kangooblocker press Import database and pick the zip file you just downloaded.</span></li>
     </ol>
   </section>
+
+  <section id="linux">
+    <h2 data-k="h_linux">Using it on Linux</h2>
+    <p data-k="lin_p">There is no ready-made Linux download yet. For now you run it from the source, which takes a few minutes. Linux support is experimental.</p>
+    <pre class="code"><code>sudo apt install -y git python3-venv python3-tk python3-pil python3-pil.imagetk python3-gi gir1.2-appindicator3-0.1
+git clone https://github.com/alantomasiak-dev/KangooBlocker.git
+cd KangooBlocker
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python okno.py</code></pre>
+    <p data-k="lin_n">After that, download the hash list as described above and press Import database.</p>
+  </section>
 </main>
 
 <footer>
@@ -192,6 +208,10 @@ var T = {
     s2_p: "Załóż darmowe konto na bazaar.abuse.ch, wejdź w Export i pobierz „SHA256 hashes: Full data dump”.",
     s3_t: "Zaimportuj ją",
     s3_p: "W Kangooblockerze kliknij Importuj bazę i wskaż pobrany plik zip.",
+    dl_linux: "Linux (eksperymentalnie)",
+    h_linux: "Jak używać na Linuxie",
+    lin_p: "Gotowego pliku dla Linuxa jeszcze nie ma. Na razie uruchamia się program ze źródeł, co zajmuje kilka minut. Obsługa Linuxa jest eksperymentalna.",
+    lin_n: "Potem pobierz listę hashy tak jak opisano wyżej i kliknij Importuj bazę.",
     f1: "Projekt do nauki, otwarty kod na licencji MIT.",
     f2: "Dane hashy pochodzą z MalwareBazaar od abuse.ch."
   },
@@ -215,6 +235,10 @@ var T = {
     s2_p: "Создайте бесплатный аккаунт на bazaar.abuse.ch, откройте Export и скачайте «SHA256 hashes: Full data dump».",
     s3_t: "Импортируйте его",
     s3_p: "В Kangooblocker нажмите «Импорт базы» и выберите только что скачанный zip-файл.",
+    dl_linux: "Linux (экспериментально)",
+    h_linux: "Как использовать в Linux",
+    lin_p: "Готового файла для Linux пока нет. Сейчас программу запускают из исходного кода, это занимает несколько минут. Поддержка Linux экспериментальная.",
+    lin_n: "Затем скачайте список хэшей, как описано выше, и нажмите «Импорт базы».",
     f1: "Учебный проект, открытый код под лицензией MIT.",
     f2: "Данные хэшей предоставлены MalwareBazaar от abuse.ch."
   }
